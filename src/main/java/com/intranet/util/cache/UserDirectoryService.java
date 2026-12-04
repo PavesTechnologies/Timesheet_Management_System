@@ -21,51 +21,84 @@ public class UserDirectoryService {
 
     private final RestTemplate restTemplate = new RestTemplate();
 
+    private static final int UMS_PAGE_SIZE = 500;
+    private static final int UMS_MAX_PAGES = 200;
+
     /**
      * Fetch all users from UMS and return a user cache:
      * key = userId, value = Map with "name", "email", etc.
+     * <p>
+     * Empty results (UMS failure, no users) are not cached, so a transient
+     * UMS outage cannot make every later billing response show "Unknown".
      */
-    
-    @Cacheable(value = "userCache", key = "'allUsers'")
+    @Cacheable(value = "userCache", key = "'allUsers'", unless = "#result == null || #result.isEmpty()")
     public Map<Long, Map<String, Object>> fetchAllUsers(String authHeader) {
         HttpHeaders headers = new HttpHeaders();
         headers.set("Authorization", authHeader);
         HttpEntity<Void> entity = new HttpEntity<>(headers);
 
-        String umsUrl = String.format("%s/admin/users?page=1&limit=500", umsBaseUrl);
-
+        // Walk every page: a single page of 500 misses any user beyond it.
+        // Stops on the first empty page, so a UMS that caps the page size still works.
+        Map<Long, Map<String, Object>> directory = new HashMap<>();
         try {
-            ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
-                    umsUrl, HttpMethod.GET, entity,
-                    new ParameterizedTypeReference<>() {}
-            );
+            for (int page = 1; page <= UMS_MAX_PAGES; page++) {
+                String umsUrl = String.format("%s/admin/users?page=%d&limit=%d",
+                        umsBaseUrl, page, UMS_PAGE_SIZE);
 
-            Map<String, Object> body = response.getBody();
-            if (body == null || !body.containsKey("users")) return Collections.emptyMap();
+                ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
+                        umsUrl, HttpMethod.GET, entity,
+                        new ParameterizedTypeReference<>() {}
+                );
 
-            List<Map<String, Object>> users = (List<Map<String, Object>>) body.get("users");
+                Map<String, Object> body = response.getBody();
+                if (body == null || !(body.get("users") instanceof List<?> users) || users.isEmpty()) {
+                    break;
+                }
 
-            return users.stream()
-                    .collect(Collectors.toMap(
-                            u -> ((Number) u.get("user_id")).longValue(),
-                            u -> {
-                                String firstName = (String) u.getOrDefault("first_name", "");
-                                String lastName = (String) u.getOrDefault("last_name", "");
-                                String fullName = (firstName + " " + lastName).trim();
-                                String email = (String) u.getOrDefault("mail", "unknown@example.com");
-
-                                Map<String, Object> userMap = new HashMap<>();
-                                userMap.put("name", fullName.isEmpty() ? "Unknown User" : fullName);
-                                userMap.put("email", email);
-                                userMap.put("role", extractRole(u));
-                                return userMap;
-                            }
-                    ));
+                for (Object item : users) {
+                    if (!(item instanceof Map<?, ?> raw)) continue;
+                    Long userId = toLong(raw.get("user_id"));
+                    // One malformed row must not discard the whole directory.
+                    if (userId == null) continue;
+                    directory.putIfAbsent(userId, toUserMap(raw));
+                }
+            }
+            return directory;
 
         } catch (Exception e) {
             System.err.println("⚠️ Failed to fetch users from UMS: " + e.getMessage());
+            // Return nothing rather than a partial directory: a partial result is non-empty,
+            // so @Cacheable would keep it and it would stay wrong until restart.
             return Collections.emptyMap();
         }
+    }
+
+    private static Long toLong(Object value) {
+        if (value instanceof Number n) return n.longValue();
+        if (value instanceof String s) {
+            try {
+                return Long.parseLong(s.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String text(Map<?, ?> user, String key) {
+        Object value = user.get(key);
+        return value == null ? "" : value.toString().trim();
+    }
+
+    private Map<String, Object> toUserMap(Map<?, ?> user) {
+        String fullName = (text(user, "first_name") + " " + text(user, "last_name")).trim();
+        String email = text(user, "mail");
+
+        Map<String, Object> userMap = new HashMap<>();
+        userMap.put("name", fullName.isEmpty() ? "Unknown User" : fullName);
+        userMap.put("email", email.isEmpty() ? "unknown@example.com" : email);
+        userMap.put("role", extractRole(user));
+        return userMap;
     }
 
     public List<Map<String, Object>> fetchAllUsers2(String authHeader) {
@@ -109,7 +142,7 @@ public class UserDirectoryService {
         }
         }
 
-    private String extractRole(Map<String, Object> user) {
+    private String extractRole(Map<?, ?> user) {
         Object role = user.get("role");
         if (role instanceof String roleText && !roleText.isBlank()) {
             return roleText;
