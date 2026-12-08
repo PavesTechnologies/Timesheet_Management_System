@@ -142,6 +142,72 @@ public class UserDirectoryService {
         }
         }
 
+    /**
+     * Fetch the role of one user from UMS.
+     * <p>
+     * UMS's {@code /admin/users} listing carries no role at all (user_id,
+     * first_name, last_name, mail, contact, is_active only), so roles have to
+     * come from the per-user endpoint {@code /admin/users/{id}/roles}, which
+     * answers {@code {"roles": ["Developer", ...]}}. Without this call every
+     * billing timesheet reported its role as "Unknown".
+     * <p>
+     * Returns {@code null} when the user has no role or UMS cannot be reached;
+     * null is never cached, so a transient outage does not stick.
+     */
+    @Cacheable(value = "userRoleCache", key = "#userId", unless = "#result == null")
+    public String fetchUserRole(Long userId, String authHeader) {
+        if (userId == null) {
+            return null;
+        }
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("Authorization", authHeader);
+        HttpEntity<Void> entity = new HttpEntity<>(headers);
+
+        String umsUrl = String.format("%s/admin/users/%d/roles", umsBaseUrl, userId);
+
+        try {
+            ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
+                    umsUrl, HttpMethod.GET, entity,
+                    new ParameterizedTypeReference<>() {}
+            );
+
+            Map<String, Object> body = response.getBody();
+            return body == null ? null : firstRoleName(body.get("roles"));
+
+        } catch (Exception e) {
+            System.err.println("⚠️ Failed to fetch roles for user " + userId + " from UMS: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * First usable role name from a UMS roles payload. Accepts a list of plain
+     * names ({@code ["Developer"]}) or of role objects
+     * ({@code [{"role_name": "Developer"}]}).
+     */
+    private static String firstRoleName(Object roles) {
+        if (!(roles instanceof List<?> roleList)) {
+            return null;
+        }
+
+        for (Object role : roleList) {
+            if (role instanceof String roleText && !roleText.isBlank()) {
+                return roleText.trim();
+            }
+            if (role instanceof Map<?, ?> roleMap) {
+                String name = text(roleMap, "role_name");
+                if (name.isEmpty()) {
+                    name = text(roleMap, "name");
+                }
+                if (!name.isEmpty()) {
+                    return name;
+                }
+            }
+        }
+        return null;
+    }
+
     private String extractRole(Map<?, ?> user) {
         Object role = user.get("role");
         if (role instanceof String roleText && !roleText.isBlank()) {

@@ -193,8 +193,11 @@ public class UtilizationReportingService {
                                    UtilizationReportRequestDTO request) {
         
         Map<Long, String> resourceNames = fetchResourceNames();
-        Map<Long, String> resourceRoles = fetchResourceRoles();
-        
+        Map<Long, String> resourceRoles = fetchResourceRoles(timeSheets.stream()
+                .map(TimeSheet::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+
         // Group by resource
         Map<Long, List<TimeSheet>> timeSheetsByResource = timeSheets.stream()
                 .collect(Collectors.groupingBy(TimeSheet::getUserId));
@@ -818,8 +821,13 @@ public class UtilizationReportingService {
 
     private void buildRoleReport(UtilizationReportResponseDTO response, List<TimeSheet> timeSheets, List<TimeSheetEntry> entries, UtilizationReportRequestDTO request) {
         // Get resource roles
-        Map<Long, String> resourceRoles = fetchResourceRoles();
-        
+        Map<Long, String> resourceRoles = fetchResourceRoles(entries.stream()
+                .map(TimeSheetEntry::getTimeSheet)
+                .filter(Objects::nonNull)
+                .map(TimeSheet::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+
         // Group entries by role
         Map<String, List<TimeSheetEntry>> entriesByRole = new HashMap<>();
         
@@ -872,8 +880,8 @@ public class UtilizationReportingService {
         return rmsTimeSheetService.fetchResourceNames();
     }
 
-    private Map<Long, String> fetchResourceRoles() {
-        return rmsTimeSheetService.fetchResourceRoles();
+    private Map<Long, String> fetchResourceRoles(Collection<Long> userIds) {
+        return rmsTimeSheetService.fetchResourceRoles(userIds);
     }
 
     private ProjectUtilizationDTO calculateProjectUtilization(Long projectId, 
