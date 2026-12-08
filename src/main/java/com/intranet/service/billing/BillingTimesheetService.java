@@ -3,8 +3,11 @@ package com.intranet.service.billing;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -30,11 +33,17 @@ public class BillingTimesheetService {
     public BillingSnapshotResponseDTO getApprovedBillableTimesheets(
             Long projectId, LocalDate startDate, LocalDate endDate) {
 
+        String authHeader = getAuthorizationHeader();
+
         Map<Long, Map<String, Object>> userDirectory =
-                userDirectoryService.fetchAllUsers(getAuthorizationHeader());
+                userDirectoryService.fetchAllUsers(authHeader);
 
         List<Object[]> rows = timeSheetEntryRepo.findApprovedBillableTimesheetsByProjectAndDateRange(
                 projectId, TimeSheet.Status.APPROVED, startDate, endDate);
+
+        // UMS's user listing carries no role, so roles are fetched per user (cached, and only
+        // for the handful of resources that actually booked time in this billing period).
+        Map<Long, String> rolesByUserId = resolveRoles(rows, authHeader);
 
         List<BillingTimesheetItemDTO> timesheets = rows.stream()
                 .map(row -> {
@@ -48,9 +57,7 @@ public class BillingTimesheetService {
                     String resourceName = user != null && user.get("name") != null
                             ? user.get("name").toString()
                             : "Unknown Resource";
-                    String role = user != null && user.get("role") != null
-                            ? user.get("role").toString()
-                            : "Unknown";
+                    String role = resolveRole(rolesByUserId.get(userId), user);
 
                     return new BillingTimesheetItemDTO(
                             String.valueOf(timesheetId),
@@ -70,6 +77,47 @@ public class BillingTimesheetService {
         response.setTimesheets(timesheets);
 
         return response;
+    }
+
+    /**
+     * Role per user id for the resources on these rows, from UMS
+     * {@code /admin/users/{id}/roles}. One call per distinct user, and the
+     * result is cached in {@code userRoleCache}, so a billing period with
+     * seven timesheets from two people costs at most two UMS calls.
+     */
+    private Map<Long, String> resolveRoles(List<Object[]> rows, String authHeader) {
+        Set<Long> userIds = rows.stream()
+                .map(row -> row[1])
+                .filter(Objects::nonNull)
+                .map(value -> ((Number) value).longValue())
+                .collect(Collectors.toSet());
+
+        Map<Long, String> roles = new HashMap<>();
+        for (Long userId : userIds) {
+            String role = userDirectoryService.fetchUserRole(userId, authHeader);
+            if (role != null && !role.isBlank()) {
+                roles.put(userId, role.trim());
+            }
+        }
+        return roles;
+    }
+
+    /**
+     * The user's UMS role, falling back to anything the user directory happens
+     * to carry, and only then to "Unknown" — never a silent blank, since AR
+     * uses this value to look up ROLE_BASED rate cards.
+     */
+    private static String resolveRole(String umsRole, Map<String, Object> directoryUser) {
+        if (umsRole != null && !umsRole.isBlank()) {
+            return umsRole.trim();
+        }
+
+        Object directoryRole = directoryUser == null ? null : directoryUser.get("role");
+        if (directoryRole != null && !directoryRole.toString().isBlank()) {
+            return directoryRole.toString().trim();
+        }
+
+        return "Unknown";
     }
 
     private String getAuthorizationHeader() {

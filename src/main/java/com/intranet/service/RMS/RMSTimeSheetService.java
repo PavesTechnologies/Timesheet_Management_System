@@ -28,10 +28,17 @@ import com.intranet.util.cache.UserDirectoryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.DayOfWeek;
 import java.time.YearMonth;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -48,6 +55,9 @@ public class RMSTimeSheetService {
 
     @Value("${UMS_API_BASE_URL}")
     private String umsUrl;
+
+    /** Upper bound on concurrent UMS role lookups, so a cold cache cannot flood UMS. */
+    private static final int ROLE_FETCH_THREADS = 8;
 
     public TimeSheetSummaryResponseDTO getSummary(
             LocalDate startDate,
@@ -93,12 +103,9 @@ public class RMSTimeSheetService {
                             user -> user.get("name") != null ? (String) user.get("name") : "Unknown User"
                     ));
 
-            Map<Long, String> resourceRoles = users.stream()
-                    .filter(user -> user.get("id") != null)
-                    .collect(Collectors.toMap(
-                            user -> ((Number) user.get("id")).longValue(),
-                            user -> user.get("designation") != null ? (String) user.get("designation") : "Employee"
-                    ));
+            // UMS's user listing carries no designation or role, so every entry here used to fall
+            // back to "Employee". Roles come from /admin/users/{id}/roles instead.
+            Map<Long, String> resourceRoles = fetchResourceRoles(userIds, authHeader);
 
             Long totalUsers = (long) resourceNames.size();
 
@@ -290,9 +297,12 @@ public class RMSTimeSheetService {
                 .map(Long::valueOf)
                 .collect(Collectors.toSet());
 
-        // Fetch resource roles (resourceNames already fetched above)
-        Map<Long, String> resourceRoles = fetchResourceRoles();
-        
+        // Fetch resource roles for the users who actually booked time (resourceNames already fetched above)
+        Map<Long, String> resourceRoles = fetchResourceRoles(timeSheets.stream()
+                .map(TimeSheet::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+
         // Group by userId if aggregating (only users with timesheet data)
         Map<Long, List<TimeSheet>> timeSheetsByUser = timeSheets.stream()
                 .collect(Collectors.groupingBy(TimeSheet::getUserId));
@@ -725,18 +735,70 @@ public class RMSTimeSheetService {
         return new HashMap<>();
     }
 
-    public Map<Long, String> fetchResourceRoles() {
-        try {
-            String url = umsUrl + "/resource/get-all-resources";
-            ResourceListResponse response = restTemplate.getForObject(url, ResourceListResponse.class);
-            if (response != null && response.isSuccess() && response.getData() != null) {
-                return response.getData().stream()
-                        .collect(Collectors.toMap(ResourceDTO::getResourceId, ResourceDTO::getResourceRole));
-            }
-        } catch (Exception e) {
-            // Log error or handle
+    /**
+     * Role per user id, from UMS {@code /admin/users/{id}/roles}.
+     * <p>
+     * This used to read {@code /resource/get-all-resources} off the UMS base URL — an RMS path
+     * (and its real path is {@code /api/resource/get-all-resources}) sent to the wrong service
+     * with no Authorization header. The call always failed, the exception was swallowed, and the
+     * empty map left every role defaulting to "Employee". UMS is where TMS already resolves
+     * resource names, so roles are resolved there too.
+     * <p>
+     * One UMS call per distinct user, cached in {@code userRoleCache}. Users whose role cannot be
+     * resolved are left out, so callers keep their own default.
+     */
+    public Map<Long, String> fetchResourceRoles(Collection<Long> userIds) {
+        return fetchResourceRoles(userIds, currentAuthorizationHeader());
+    }
+
+    public Map<Long, String> fetchResourceRoles(Collection<Long> userIds, String authHeader) {
+        Map<Long, String> roles = new ConcurrentHashMap<>();
+        if (userIds == null || userIds.isEmpty()) {
+            return new HashMap<>(roles);
         }
-        return new HashMap<>();
+
+        Set<Long> distinct = userIds.stream().filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
+        if (distinct.isEmpty()) {
+            return new HashMap<>(roles);
+        }
+
+        // The whole-company summary asks for every UMS user, so a cold cache would otherwise mean
+        // one serial round-trip per user. Bounded so UMS is never hit with hundreds at once.
+        int threads = Math.min(ROLE_FETCH_THREADS, distinct.size());
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> pending = distinct.stream()
+                    .map(userId -> pool.submit(() -> {
+                        String role = userDirectoryService.fetchUserRole(userId, authHeader);
+                        if (role != null && !role.isBlank()) {
+                            roles.put(userId, role.trim());
+                        }
+                    }))
+                    .collect(Collectors.toList());
+
+            for (Future<?> task : pending) {
+                try {
+                    task.get();
+                } catch (ExecutionException e) {
+                    // One user's role failing must not lose the rest; callers keep their default.
+                    System.err.println("⚠️ Role lookup failed: " + e.getCause());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        } finally {
+            pool.shutdown();
+        }
+
+        return new HashMap<>(roles);
+    }
+
+    /** Authorization header of the request in flight, so UMS calls stay authenticated. */
+    private static String currentAuthorizationHeader() {
+        ServletRequestAttributes attrs =
+                (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        return attrs == null ? null : attrs.getRequest().getHeader("Authorization");
     }
 
     public MonthlySummaryResponseDTO getMonthlySummary(LocalDate startDate, LocalDate endDate) {
