@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -212,32 +213,45 @@ public class TimeSheetController {
     @PostMapping("/addEntries")
     @Operation(summary = "Add multiple entries to a timesheet")
     @PreAuthorize("hasAuthority('EDIT_TIMESHEET') OR hasAuthority('APPROVE_TIMESHEET')")
-    public ResponseEntity<String> addEntriesToTimeSheet(@RequestBody AddEntryDTO addEntryDTO) {
-        String response = timeSheetService.addEntriesToTimeSheet(addEntryDTO);
-        return ResponseEntity.ok().body(response);
+    public ResponseEntity<String> addEntriesToTimeSheet(@CurrentUser UserDTO currentUser,
+                                                        @RequestBody AddEntryDTO addEntryDTO) {
+        try {
+            return ResponseEntity.ok(timeSheetService.addEntriesToTimeSheet(addEntryDTO, currentUser.getId()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
+        } catch (ResponseStatusException e) {
+            return ResponseEntity.status(e.getStatusCode()).body(e.getReason());
+        }
     }
-    
+
     @DeleteMapping("/deleteEntries/{timesheetId}")
     @Operation(summary = "Delete specific entries from a timesheet")
     @PreAuthorize("hasAuthority('EDIT_TIMESHEET') OR hasAuthority('APPROVE_TIMESHEET')")
-    public ResponseEntity<String> deleteEntries(@PathVariable Long timesheetId,@RequestBody DeleteTimeSheetEntriesRequest request) {
-        String message = timeSheetService.deleteEntries(timesheetId,request);
-        return ResponseEntity.ok(message);
+    public ResponseEntity<String> deleteEntries(@CurrentUser UserDTO currentUser,
+                                                @PathVariable Long timesheetId,
+                                                @RequestBody DeleteTimeSheetEntriesRequest request) {
+        try {
+            return ResponseEntity.ok(timeSheetService.deleteEntries(timesheetId, request, currentUser.getId()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
+        } catch (ResponseStatusException e) {
+            return ResponseEntity.status(e.getStatusCode()).body(e.getReason());
+        }
     }
-    
-    
+
     @PutMapping("/updateEntries/{timesheetId}")
     @PreAuthorize("hasAuthority('EDIT_TIMESHEET') OR hasAuthority('APPROVE_TIMESHEET')")
     @Operation(summary = "Update multiple entries in a timesheet")
-    public ResponseEntity<String> updateEntries(@PathVariable Long timesheetId,@RequestBody TimeSheetUpdateRequest request) {
-        try{
-            String message = timeSheetService.updateEntries(timesheetId,request);
-            return ResponseEntity.ok(message);
-        }
-        catch(IllegalArgumentException e) {
+    public ResponseEntity<String> updateEntries(@CurrentUser UserDTO currentUser,
+                                                @PathVariable Long timesheetId,
+                                                @RequestBody TimeSheetUpdateRequest request) {
+        try {
+            return ResponseEntity.ok(timeSheetService.updateEntries(timesheetId, request, currentUser.getId()));
+        } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(e.getMessage());
+        } catch (ResponseStatusException e) {
+            return ResponseEntity.status(e.getStatusCode()).body(e.getReason());
         }
-        
     }
 
 }
