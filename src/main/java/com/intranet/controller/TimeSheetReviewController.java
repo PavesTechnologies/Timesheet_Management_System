@@ -21,6 +21,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/timesheets")
@@ -39,10 +40,15 @@ public class TimeSheetReviewController {
             @CurrentUser UserDTO manager,
             @RequestBody TimeSheetBulkReviewRequestDTO dto) {
 
-        String message = reviewService.reviewMultipleTimesheets(manager.getId(), dto);
-        return ResponseEntity.ok().body(
-                java.util.Map.of("message", message, "status", dto.getStatus())
-        );
+        try {
+            String message = reviewService.reviewMultipleTimesheets(manager.getId(), dto);
+            return ResponseEntity.ok().body(
+                    java.util.Map.of("message", message, "status", dto.getStatus())
+            );
+        } catch (ResponseStatusException e) {
+            return ResponseEntity.status(e.getStatusCode())
+                    .body(java.util.Map.of("message", String.valueOf(e.getReason())));
+        }
     }
 
 
@@ -53,10 +59,15 @@ public class TimeSheetReviewController {
             @CurrentUser UserDTO manager,
             @RequestBody TimeSheetBulkReviewRequestDTO dto) {
 
-        String message = reviewService.reviewInternalTimesheets(manager.getId(), dto);
-        return ResponseEntity.ok().body(
-                java.util.Map.of("message", message, "status", dto.getStatus())
-        );
+        try {
+            String message = reviewService.reviewInternalTimesheets(manager, dto);
+            return ResponseEntity.ok().body(
+                    java.util.Map.of("message", message, "status", dto.getStatus())
+            );
+        } catch (ResponseStatusException e) {
+            return ResponseEntity.status(e.getStatusCode())
+                    .body(java.util.Map.of("message", String.valueOf(e.getReason())));
+        }
     }
 
     @PostMapping("/review/internal/bulk")
@@ -69,10 +80,16 @@ public class TimeSheetReviewController {
         int processed = 0;
         try{
           for(TimeSheetBulkReviewRequestDTO ts : dto) {
-              reviewService.reviewInternalTimesheets(manager.getId(), ts);
+              reviewService.reviewInternalTimesheets(manager, ts);
               processed++;
           }
           return ResponseEntity.ok().body("Success");
+        }
+        catch (ResponseStatusException e) {
+            return ResponseEntity.status(e.getStatusCode()).body(java.util.Map.of(
+                    "message", String.valueOf(e.getReason()),
+                    "processedBeforeFailure", processed,
+                    "totalRequested", dto.size()));
         }
         catch (IllegalArgumentException e) {
             // Each reviewInternalTimesheets call commits on its own, so report the real reason

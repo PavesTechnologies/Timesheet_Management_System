@@ -1,5 +1,6 @@
 package com.intranet.service.supervisior;
 
+import com.intranet.service.TeamScopeService;
 import com.intranet.service.TimeUtil;
 
 import java.math.BigDecimal;
@@ -50,6 +51,7 @@ public class InternalWeeklySummaryService {
     private final TimeSheetRepo timeSheetRepo;
     private final TimeSheetOnHolidaysRepo timeSheetOnHolidaysRepo;
     private final InternalProjectRepo internalProjectRepo;
+    private final TeamScopeService teamScopeService;
 
     @Value("${ums.api.base-url}")
     private String umsBaseUrl;
@@ -198,31 +200,11 @@ public class InternalWeeklySummaryService {
         return Collections.emptyMap();
     }
 
-    @SuppressWarnings("unchecked")
     private Set<Long> fetchReportingManagerEmployeeIds(HttpEntity<Void> entity, String managerEmpid) {
-        String url = String.format("%s/hr/reporting-manager/%s/employees", eosBaseUrl, managerEmpid);
         try {
-            ResponseEntity<Map<String, Object>> res = restTemplate.exchange(
-                    url, HttpMethod.GET, entity,
-                    new ParameterizedTypeReference<Map<String, Object>>() {});
-
-            Map<String, Object> body = res.getBody();
-            if (body == null || !body.containsKey("employees")) return Collections.emptySet();
-
-            List<Map<String, Object>> employees = (List<Map<String, Object>>) body.get("employees");
-            return employees.stream()
-                    .map(e -> e.get("employee_id"))
-                    .filter(id -> id != null)
-                    .map(id -> id instanceof Number
-                            ? ((Number) id).longValue()
-                            : Long.parseLong(id.toString().trim()))
-                    .collect(Collectors.toSet());
-        } catch (HttpStatusCodeException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "EOS call failed ");
+            return teamScopeService.directReportIds(entity, managerEmpid);
         } catch (RestClientException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "EOS call failed");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "EOS call failed");
         }
     }
 

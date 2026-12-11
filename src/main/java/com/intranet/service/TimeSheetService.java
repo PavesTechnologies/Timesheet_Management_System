@@ -33,6 +33,8 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
@@ -191,15 +193,33 @@ public class TimeSheetService {
     }
 
 
+    /**
+     * S1: loads a timesheet for an entry edit, and only lets the person who owns it
+     * change it. Approved sheets are locked, matching the UI (edits are allowed in DRAFT,
+     * SUBMITTED and REJECTED only).
+     */
+    private TimeSheet loadOwnedEditableSheet(Long timesheetId, Long callerId) {
+        TimeSheet timeSheet = timeSheetRepository.findById(timesheetId)
+                .orElseThrow(() -> new IllegalArgumentException("No timesheet found with id: " + timesheetId));
+
+        if (callerId == null || !callerId.equals(timeSheet.getUserId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You can only edit your own timesheet");
+        }
+        if (timeSheet.getStatus() == TimeSheet.Status.APPROVED
+                || timeSheet.getStatus() == TimeSheet.Status.PARTIALLY_APPROVED) {
+            throw new IllegalArgumentException("Approved timesheets cannot be edited");
+        }
+        return timeSheet;
+    }
+
     @Transactional
-    public String addEntriesToTimeSheet(AddEntryDTO addEntryDTO) {
+    public String addEntriesToTimeSheet(Long callerId, AddEntryDTO addEntryDTO) {
         Long timesheetId = addEntryDTO.getTimeSheetId();
         if (timesheetId == null) {
             throw new IllegalArgumentException("timeSheetId is required in the request body");
         }
 
-        TimeSheet timeSheet = timeSheetRepository.findById(timesheetId)
-                .orElseThrow(() -> new IllegalArgumentException("No timesheet found with id: " + timesheetId));
+        TimeSheet timeSheet = loadOwnedEditableSheet(timesheetId, callerId);
 
         if (addEntryDTO.getEntries() == null || addEntryDTO.getEntries().isEmpty()) {
             throw new IllegalArgumentException("No entries provided to add");
@@ -272,9 +292,11 @@ public class TimeSheetService {
 
 
     @Transactional
-    public String deleteEntries(Long timesheetId, DeleteTimeSheetEntriesRequest request) {
-    TimeSheet timeSheet = timeSheetRepository.findById(timesheetId)
-            .orElseThrow(() -> new RuntimeException("TimeSheet not found with ID: " + timesheetId));
+    public String deleteEntries(Long callerId, Long timesheetId, DeleteTimeSheetEntriesRequest request) {
+    TimeSheet timeSheet = loadOwnedEditableSheet(timesheetId, callerId);
+    if (request == null || request.getEntryIds() == null || request.getEntryIds().isEmpty()) {
+        throw new IllegalArgumentException("entryIds are required");
+    }
 
     // Filter entries to delete
     List<TimeSheetEntry> entriesToDelete = timeSheet.getEntries().stream()
@@ -595,11 +617,13 @@ public class TimeSheetService {
     private TimeSheetEntryRepo timeSheetEntryRepository;
 
     @Transactional
-        public String updateEntries(Long timesheetId, TimeSheetUpdateRequest request) {
+        public String updateEntries(Long callerId, Long timesheetId, TimeSheetUpdateRequest request) {
 
-        // 1️⃣ Fetch and validate timesheet
-        TimeSheet timeSheet = timeSheetRepository.findById(timesheetId)
-                .orElseThrow(() -> new IllegalArgumentException("TimeSheet not found with ID: " + timesheetId));
+        // 1️⃣ Fetch and validate timesheet (must be the caller's own, not approved)
+        TimeSheet timeSheet = loadOwnedEditableSheet(timesheetId, callerId);
+        if (request == null || request.getEntries() == null || request.getEntries().isEmpty()) {
+            throw new IllegalArgumentException("No entries provided to update");
+        }
 
         // 2️⃣ Fetch all entries of this timesheet (sorted chronologically)
         List<TimeSheetEntry> allEntries = timeSheetEntryRepository
@@ -612,6 +636,12 @@ public class TimeSheetService {
 
             TimeSheetEntry entry = timeSheetEntryRepository.findById(dto.getId())
                     .orElseThrow(() -> new IllegalArgumentException("Entry not found with ID: " + dto.getId()));
+
+            // S1: the entry must belong to the timesheet in the URL
+            if (entry.getTimeSheet() == null || !timesheetId.equals(entry.getTimeSheet().getId())) {
+                throw new IllegalArgumentException(
+                        "Entry " + dto.getId() + " does not belong to timesheet " + timesheetId);
+            }
 
             LocalDateTime newFrom = dto.getFromTime() != null ? dto.getFromTime() : entry.getFromTime();
             LocalDateTime newTo = dto.getToTime() != null ? dto.getToTime() : entry.getToTime();

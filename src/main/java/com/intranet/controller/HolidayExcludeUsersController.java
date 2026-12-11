@@ -29,7 +29,7 @@ public class HolidayExcludeUsersController {
         @CurrentUser UserDTO manager,
         @RequestBody HolidayExcludeUsersRequestDTO request) {
         try{
-        String created = service.createHolidayExclude(manager.getId(),request);
+        String created = service.createHolidayExclude(manager, request);
         return ResponseEntity.ok(created);
         }
         catch (IllegalArgumentException e) {

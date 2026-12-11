@@ -21,7 +21,8 @@ import org.springframework.web.client.RestTemplate;
 
 import com.intranet.dto.UserDTO;
 import com.intranet.security.CurrentUser;
-import com.intranet.util.PmsProjectUtils;
+import com.intranet.service.TeamScopeService;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletRequest;
@@ -30,8 +31,8 @@ import jakarta.servlet.http.HttpServletRequest;
 @RequestMapping("/api/manager")
 public class ManagerTimeSheetController {
 
-    @Value("${pms.api.base-url}")
-    private String pmsBaseUrl;
+    @Autowired
+    private TeamScopeService teamScopeService;
 
     @Value("${ums.api.base-url}")
     private String umsBaseUrl;
@@ -55,18 +56,8 @@ public class ManagerTimeSheetController {
     }
     HttpEntity<Void> entity = new HttpEntity<>(headers);
 
-    // Step 2: Get projects owned by this manager from PMS API
-    String url = String.format("%s/projects/owner", pmsBaseUrl);
-    ResponseEntity<List<Map<String, Object>>> response =
-            restTemplate.exchange(url, HttpMethod.GET, entity, new ParameterizedTypeReference<>() {});
-    List<Map<String, Object>> projects = response.getBody();
-
-    if (projects == null || projects.isEmpty()) {
-        return ResponseEntity.ok(Collections.emptyList());
-    }
-
-    // Step 3: Collect all unique member IDs from all projects
-    Set<Long> memberIds = PmsProjectUtils.extractMemberIds(projects);
+    // Step 2: Members of all PMS projects owned by this manager
+    Set<Long> memberIds = teamScopeService.projectMemberIds(entity);
 
     if (memberIds.isEmpty()) {
         return ResponseEntity.ok(Collections.emptyList());
